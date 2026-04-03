@@ -1,0 +1,456 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>PULSE BREAKER: EVOLUTION - OPTIMIZED</title>
+    <style>
+        :root {
+            --neon-blue: #00f2ff;
+            --neon-pink: #ff0055;
+            --neon-purple: #bc13fe;
+            --neon-gold: #ffcf33;
+            --bg-dark: #020205;
+        }
+
+        body, html { 
+            margin: 0; padding: 0; width: 100%; height: 100%; 
+            overflow: hidden; background: var(--bg-dark); 
+            font-family: 'Segoe UI', sans-serif; color: white; 
+            user-select: none; touch-action: none;
+        }
+
+        canvas { display: block; background: #000; }
+
+        .overlay {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            display: flex; flex-direction: column; justify-content: center; align-items: center;
+            background: rgba(0,0,0,0.85); z-index: 100;
+            will-change: opacity;
+        }
+
+        .menu-card {
+            background: rgba(2, 2, 5, 0.95); border: 2px solid var(--neon-blue);
+            padding: 40px; text-align: center; box-shadow: 0 0 30px rgba(0, 242, 255, 0.3);
+            border-radius: 12px; min-width: 300px;
+        }
+
+        h1 { font-size: 3.5rem; margin: 0; color: var(--neon-blue); text-shadow: 0 0 20px var(--neon-blue); letter-spacing: 8px; font-weight: 900; }
+        .stat-text { font-size: 1.2rem; margin: 10px 0; color: var(--neon-pink); text-transform: uppercase; letter-spacing: 2px; }
+        
+        button {
+            background: transparent; border: 2px solid var(--neon-pink); color: var(--neon-pink);
+            padding: 15px 45px; font-size: 1.2rem; cursor: pointer; font-weight: bold;
+            text-transform: uppercase; margin-top: 25px; transition: 0.2s ease-out;
+        }
+
+        button:hover { background: var(--neon-pink); color: white; box-shadow: 0 0 25px var(--neon-pink); }
+
+        #hud {
+            position: absolute; top: 20px; left: 20px; right: 20px;
+            display: flex; justify-content: space-between; pointer-events: none;
+            font-size: 1.5rem; font-weight: bold; z-index: 50;
+            text-shadow: 2px 2px 4px #000;
+        }
+
+        .multiplier-tag { color: var(--neon-gold); font-size: 2.2rem; text-shadow: 0 0 10px var(--neon-gold); }
+        #pause-indicator { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); font-size: 5rem; color: var(--neon-blue); display: none; text-shadow: 0 0 20px var(--neon-blue); z-index: 60; }
+    </style>
+</head>
+<body>
+
+    <div id="hud">
+        <div>LVL: <span id="lvl-val">1</span> | SCORE: <span id="score-val">0</span></div>
+        <div class="multiplier-tag">x<span id="mult-val">1</span></div>
+        <div>BEST: <span id="best-val">0</span></div>
+    </div>
+
+    <div id="pause-indicator">PAUSED</div>
+
+    <div id="main-menu" class="overlay">
+        <div class="menu-card">
+            <h1>PULSE<br>BREAKER</h1>
+            <p class="stat-text">Performance: Optimized</p>
+            <button onclick="startGame()">Initialize Pulse</button>
+            <p style="font-size: 0.8rem; margin-top:20px; opacity: 0.6;">SPACE / CLICK: Jump | P: Pause | M: Mute</p>
+        </div>
+    </div>
+
+    <div id="end-screen" class="overlay" style="display:none;">
+        <div class="menu-card">
+            <h1 id="end-title" style="color:var(--neon-pink); text-shadow: 0 0 20px var(--neon-pink);">CRASHED</h1>
+            <p id="end-stats" class="stat-text"></p>
+            <button onclick="startGame()">Reboot System</button>
+        </div>
+    </div>
+
+    <canvas id="gameCanvas"></canvas>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d', { alpha: false }); // Performance: Disable alpha for opaque background
+        
+        // --- AUDIO ENGINE (Optimized Singleton) ---
+        let audioCtx = null;
+        let muted = false;
+
+        function initAudio() {
+            if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        }
+
+        function playSfx(freq, type, duration, vol = 0.1) {
+            if (muted || !audioCtx || audioCtx.state === 'suspended') return;
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.type = type;
+            osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+            osc.frequency.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + duration);
+            gain.gain.setValueAtTime(vol, audioCtx.currentTime);
+            gain.gain.linearRampToValueAtTime(0, audioCtx.currentTime + duration);
+            osc.connect(gain);
+            gain.connect(audioCtx.destination);
+            osc.start();
+            osc.stop(audioCtx.currentTime + duration);
+        }
+
+        const SFX = {
+            jump: () => playSfx(440, 'square', 0.1),
+            coin: () => playSfx(880, 'sine', 0.15, 0.1),
+            crash: () => playSfx(100, 'sawtooth', 0.4, 0.15),
+            levelUp: () => playSfx(523, 'triangle', 0.3)
+        };
+
+        // --- GAME STATE ---
+        const Game = {
+            state: 'MENU',
+            score: 0,
+            best: parseInt(localStorage.getItem('pb_best')) || 0,
+            level: 1,
+            multiplier: 1,
+            speed: 8,
+            width: 0, height: 0, groundY: 0,
+            shake: 0,
+            paused: false,
+            frame: 0,
+            lastTime: 0
+        };
+
+        const Player = {
+            x: 150, y: 0, size: 44, vy: 0, rot: 0,
+            onGround: false,
+            jumpsMax: 1, jumpsCurrent: 0,
+            shield: false,
+            trail: [],
+            particles: [],
+            hitboxReduction: 8 // Tighter collision
+        };
+
+        let entities = []; 
+        let stars = [];
+
+        // Performance: Pre-calculate reusable values
+        const TWO_PI = Math.PI * 2;
+        const DEG_TO_RAD = Math.PI / 180;
+
+        function resize() {
+            Game.width = canvas.width = window.innerWidth;
+            Game.height = canvas.height = window.innerHeight;
+            Game.groundY = Game.height * 0.75;
+            if (Game.state === 'MENU') Player.y = Game.groundY - Player.size;
+            
+            // Re-generate stars to fit new dimensions
+            stars = Array.from({length: 60}, () => ({
+                x: Math.random() * Game.width, 
+                y: Math.random() * Game.groundY,
+                s: Math.random() * 2 + 0.5, 
+                z: Math.random() * 0.4 + 0.1
+            }));
+        }
+
+        function startGame() {
+            initAudio();
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+            
+            Game.state = 'PLAYING';
+            Game.score = 0;
+            Game.level = 1;
+            Game.multiplier = 1;
+            Game.speed = 8;
+            Game.paused = false;
+            Game.frame = 0;
+            
+            Player.y = Game.groundY - Player.size;
+            Player.vy = 0;
+            Player.jumpsMax = 1;
+            Player.shield = false;
+            Player.trail = [];
+            Player.particles = [];
+            entities = [];
+            
+            document.getElementById('main-menu').style.display = 'none';
+            document.getElementById('end-screen').style.display = 'none';
+            document.getElementById('pause-indicator').style.display = 'none';
+        }
+
+        function spawn() {
+            // Optimized spawning logic using modulo and speed scaling
+            if (Game.frame % Math.floor(100 / (Game.speed / 8)) === 0) {
+                const rand = Math.random();
+                if (rand < 0.08) { 
+                    entities.push({ x: Game.width, y: Game.groundY - 180, w: 30, h: 30, type: 'powerup', kind: Math.random() > 0.5 ? 'shield' : 'multijump' });
+                } else if (rand < 0.25) { 
+                    entities.push({ x: Game.width, y: Game.groundY - 120 - Math.random() * 80, w: 25, h: 25, type: 'coin' });
+                } else if (rand < 0.45) { 
+                    entities.push({ x: Game.width, y: Game.groundY - 120, w: 160, h: 20, type: 'platform' });
+                } else { 
+                    const hRand = Math.random();
+                    if (hRand < 0.4) entities.push({ x: Game.width, y: Game.groundY - 50, w: 50, h: 50, type: 'hazard', style: 'saw', rot: 0 });
+                    else entities.push({ x: Game.width, y: Game.groundY - 45, w: 40, h: 45, type: 'hazard', style: 'spike' });
+                }
+            }
+        }
+
+        function update(deltaTime) {
+            if (Game.state !== 'PLAYING' || Game.paused) return;
+
+            // Frame-independent score
+            Game.frame++;
+            const dtScale = deltaTime / 16.67; // Scale values relative to 60fps
+            Game.score += 0.15 * Game.multiplier * dtScale;
+            
+            if (Math.floor(Game.score / 500) > Game.level - 1) {
+                Game.level++;
+                Game.speed += 0.5;
+                SFX.levelUp();
+            }
+
+            // UI Refresh (Every 5 frames to save CPU)
+            if (Game.frame % 5 === 0) {
+                document.getElementById('score-val').innerText = Math.floor(Game.score);
+                document.getElementById('lvl-val').innerText = Game.level;
+                document.getElementById('mult-val').innerText = Game.multiplier;
+                document.getElementById('best-val').innerText = Game.best;
+            }
+
+            // Player Physics
+            Player.vy += 0.75 * dtScale;
+            Player.y += Player.vy * dtScale;
+
+            if (Player.y + Player.size > Game.groundY) {
+                Player.y = Game.groundY - Player.size;
+                Player.vy = 0;
+                Player.onGround = true;
+                Player.jumpsCurrent = 0;
+                Player.rot = Math.round(Player.rot / 90) * 90;
+            } else {
+                Player.onGround = false;
+                Player.rot += 5 * (Game.speed / 8) * dtScale;
+            }
+
+            // Trail Logic (Performance: limit length)
+            if (Game.frame % 2 === 0) {
+                Player.trail.push({ y: Player.y, r: Player.rot });
+                if (Player.trail.length > 8) Player.trail.shift();
+            }
+
+            spawn();
+
+            // Unified Entity Update & Collision
+            const pX1 = Player.x + Player.hitboxReduction;
+            const pX2 = Player.x + Player.size - Player.hitboxReduction;
+            
+            for (let i = entities.length - 1; i >= 0; i--) {
+                const e = entities[i];
+                e.x -= Game.speed * dtScale;
+
+                // Fast AABB Collision
+                if (pX1 < e.x + e.w && pX2 > e.x && 
+                    Player.y + Player.hitboxReduction < e.y + e.h && 
+                    Player.y + Player.size - Player.hitboxReduction > e.y) {
+                    
+                    if (e.type === 'hazard') {
+                        if (Player.shield) {
+                            Player.shield = false;
+                            entities.splice(i, 1);
+                            Game.shake = 10;
+                        } else gameOver();
+                    } else if (e.type === 'coin') {
+                        Game.multiplier++;
+                        Game.score += 50;
+                        SFX.coin();
+                        entities.splice(i, 1);
+                    } else if (e.type === 'platform') {
+                        if (Player.vy > 0 && Player.y + Player.size < e.y + 25) {
+                            Player.y = e.y - Player.size;
+                            Player.vy = 0;
+                            Player.onGround = true;
+                            Player.jumpsCurrent = 0;
+                        }
+                    } else if (e.type === 'powerup') {
+                        if (e.kind === 'shield') Player.shield = true;
+                        if (e.kind === 'multijump') Player.jumpsMax = 2;
+                        entities.splice(i, 1);
+                    }
+                }
+                if (e.x < -200) entities.splice(i, 1);
+            }
+
+            // Optimized Particles
+            for (let i = Player.particles.length - 1; i >= 0; i--) {
+                const p = Player.particles[i];
+                p.x += p.vx * dtScale;
+                p.y += p.vy * dtScale;
+                p.a -= 0.02 * dtScale;
+                if (p.a <= 0) Player.particles.splice(i, 1);
+            }
+            
+            if (Game.shake > 0) Game.shake *= 0.9;
+        }
+
+        function gameOver() {
+            Game.state = 'END';
+            SFX.crash();
+            Game.shake = 20;
+            if (Game.score > Game.best) {
+                Game.best = Math.floor(Game.score);
+                localStorage.setItem('pb_best', Game.best);
+            }
+            document.getElementById('end-screen').style.display = 'flex';
+            document.getElementById('end-stats').innerText = `PULSE REACHED: ${Math.floor(Game.score)} | LEVEL: ${Game.level}`;
+        }
+
+        function draw() {
+            // Reset transforms
+            ctx.setTransform(1, 0, 0, 1, 0, 0);
+            
+            // Background is opaque (ctx alpha: false)
+            ctx.fillStyle = '#020205';
+            ctx.fillRect(0, 0, Game.width, Game.height);
+
+            if (Game.shake > 0.5) {
+                ctx.translate((Math.random() - 0.5) * Game.shake, (Math.random() - 0.5) * Game.shake);
+            }
+
+            // Parallax Stars
+            ctx.fillStyle = '#fff';
+            for (let i = 0; i < stars.length; i++) {
+                const s = stars[i];
+                ctx.globalAlpha = s.z;
+                ctx.fillRect(s.x, s.y, s.s, s.s);
+                if (!Game.paused && Game.state === 'PLAYING') {
+                    s.x = (s.x - s.z * 3 + Game.width) % Game.width;
+                }
+            }
+
+            // Static Background Grid (Pre-calculated for speed)
+            ctx.globalAlpha = 0.1;
+            ctx.strokeStyle = '#00f2ff';
+            ctx.lineWidth = 1;
+            const gridOff = (Game.frame * Game.speed * 0.5) % 100;
+            for(let x = -gridOff; x < Game.width; x += 100) {
+                ctx.beginPath(); ctx.moveTo(x, Game.groundY); ctx.lineTo(x - 150, Game.height); ctx.stroke();
+            }
+
+            // Ground Neon Line
+            ctx.globalAlpha = 1;
+            ctx.strokeStyle = '#00f2ff';
+            ctx.lineWidth = 4;
+            ctx.beginPath(); ctx.moveTo(0, Game.groundY); ctx.lineTo(Game.width, Game.groundY); ctx.stroke();
+
+            // Entities
+            for (let i = 0; i < entities.length; i++) {
+                const e = entities[i];
+                if (e.type === 'hazard') {
+                    ctx.fillStyle = '#ff0055';
+                    if (e.style === 'spike') {
+                        ctx.beginPath(); ctx.moveTo(e.x, e.y + e.h); ctx.lineTo(e.x + e.w/2, e.y); ctx.lineTo(e.x + e.w, e.y + e.h); ctx.fill();
+                    } else {
+                        ctx.save(); ctx.translate(e.x + 25, e.y + 25); e.rot += 10; ctx.rotate(e.rot * DEG_TO_RAD);
+                        for(let j=0; j<8; j++) { ctx.rotate(Math.PI/4); ctx.fillRect(-5, -25, 10, 50); }
+                        ctx.restore();
+                    }
+                } else if (e.type === 'coin') {
+                    ctx.fillStyle = '#ffcf33';
+                    ctx.beginPath(); ctx.arc(e.x + 12, e.y + 12, 11, 0, TWO_PI); ctx.fill();
+                } else if (e.type === 'platform') {
+                    ctx.fillStyle = 'rgba(0, 242, 255, 0.2)'; ctx.fillRect(e.x, e.y, e.w, e.h);
+                    ctx.strokeRect(e.x, e.y, e.w, e.h);
+                } else if (e.type === 'powerup') {
+                    ctx.fillStyle = e.kind === 'shield' ? '#bc13fe' : '#33ff77';
+                    ctx.beginPath(); ctx.arc(e.x + 15, e.y + 15, 14, 0, TWO_PI); ctx.fill();
+                }
+            }
+
+            // Player Trail
+            ctx.strokeStyle = '#00f2ff';
+            ctx.lineWidth = 2;
+            for (let i = 0; i < Player.trail.length; i++) {
+                const t = Player.trail[i];
+                ctx.globalAlpha = (i / Player.trail.length) * 0.4;
+                ctx.save(); ctx.translate(Player.x + 22, t.y + 22); ctx.rotate(t.r * DEG_TO_RAD);
+                ctx.strokeRect(-22, -22, 44, 44);
+                ctx.restore();
+            }
+            ctx.globalAlpha = 1;
+
+            // Player Cube
+            if (Game.state !== 'END') {
+                ctx.save();
+                ctx.translate(Player.x + 22, Player.y + 22);
+                ctx.rotate(Player.rot * DEG_TO_RAD);
+                ctx.fillStyle = '#00f2ff';
+                ctx.fillRect(-22, -22, 44, 44);
+                if (Player.shield) { ctx.strokeStyle = '#bc13fe'; ctx.lineWidth = 4; ctx.strokeRect(-26, -26, 52, 52); }
+                ctx.restore();
+            }
+
+            // Particles
+            for (let i = 0; i < Player.particles.length; i++) {
+                const p = Player.particles[i];
+                ctx.globalAlpha = p.a;
+                ctx.fillStyle = p.c;
+                ctx.fillRect(p.x, p.y, 4, 4);
+            }
+            ctx.globalAlpha = 1;
+        }
+
+        function gameLoop(timestamp) {
+            const deltaTime = timestamp - Game.lastTime;
+            Game.lastTime = timestamp;
+            
+            update(deltaTime);
+            draw();
+            requestAnimationFrame(gameLoop);
+        }
+
+        // --- CONTROLS ---
+        function handleJump() {
+            if (Game.state === 'PLAYING' && !Game.paused) {
+                if (Player.onGround || Player.jumpsCurrent < Player.jumpsMax) {
+                    Player.vy = -14;
+                    Player.onGround = false;
+                    Player.jumpsCurrent++;
+                    SFX.jump();
+                }
+            }
+        }
+
+        window.addEventListener('keydown', (e) => {
+            if (e.code === 'Space') { e.preventDefault(); handleJump(); }
+            if (e.code === 'KeyP') {
+                Game.paused = !Game.paused;
+                document.getElementById('pause-indicator').style.display = Game.paused ? 'block' : 'none';
+            }
+            if (e.code === 'KeyM') muted = !muted;
+        });
+
+        canvas.addEventListener('touchstart', (e) => { e.preventDefault(); handleJump(); }, { passive: false });
+        canvas.addEventListener('mousedown', handleJump);
+        window.addEventListener('resize', resize);
+        
+        // --- START ---
+        resize();
+        requestAnimationFrame(gameLoop);
+    </script>
+</body>
+</html>
